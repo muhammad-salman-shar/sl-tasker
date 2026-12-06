@@ -159,6 +159,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         try {
+            com.neurasamu.build.sl_tasker.security.BillingBootstrap.refresh()
             val isProNow = com.neurasamu.build.sl_tasker.security.LicenseManager.isPro(this)
             val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
             com.neurasamu.build.sl_tasker.ui.theme.ThemeState.applyAutoThemeRotationIfEnabled(prefs, isProNow)

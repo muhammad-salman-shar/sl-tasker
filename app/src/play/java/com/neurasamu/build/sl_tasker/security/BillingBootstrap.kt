@@ -6,4 +6,8 @@ object BillingBootstrap {
     fun init(app: Application) {
         PlayBillingManager.init(app)
     }
+
+    fun refresh() {
+        PlayBillingManager.refresh()
+    }
 }

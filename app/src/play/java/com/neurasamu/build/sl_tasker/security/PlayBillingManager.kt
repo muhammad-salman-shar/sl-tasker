@@ -121,6 +121,9 @@ object PlayBillingManager {
 
                 override fun onBillingServiceDisconnected() {
                     _uiState.value = _uiState.value.copy(isReady = false)
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        connectAndQuery()
+                    }, 3000L)
                 }
             })
         } catch (_: Throwable) {}
@@ -287,7 +290,14 @@ object PlayBillingManager {
                 }
             } else {
                 if (subsOk && inappOk) {
-                    LicenseManager.setPro(ctx, false)
+                    if (userTriggered) {
+                        LicenseManager.setPro(ctx, false)
+                    } else if (LicenseManager.isPro(ctx)) {
+                        // Double-check once after 2.5s before revoking Pro to avoid transient Play cache glitches
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                            reverifyEmptyPurchases(ctx)
+                        }, 2500L)
+                    }
                 }
                 if (userTriggered) {
                     _uiState.value = _uiState.value.copy(
@@ -338,14 +348,53 @@ object PlayBillingManager {
             if (purchase.products.none { it in validIds }) continue
             granted = true
             if (!purchase.isAcknowledged) {
-                val ackParams = AcknowledgePurchaseParams.newBuilder()
-                    .setPurchaseToken(purchase.purchaseToken)
-                    .build()
-                client.acknowledgePurchase(ackParams) { /* acknowledged */ }
+                acknowledgeWithRetry(client, purchase.purchaseToken, 1)
             }
         }
         if (granted) {
             LicenseManager.setPro(ctx, true)
+        }
+    }
+
+    private fun acknowledgeWithRetry(client: BillingClient, token: String, attempt: Int) {
+        if (!client.isReady) return
+        val ackParams = AcknowledgePurchaseParams.newBuilder()
+            .setPurchaseToken(token)
+            .build()
+        client.acknowledgePurchase(ackParams) { res ->
+            if (res.responseCode != BillingClient.BillingResponseCode.OK && attempt < 3) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    acknowledgeWithRetry(client, token, attempt + 1)
+                }, attempt * 2000L)
+            }
+        }
+    }
+
+    private fun reverifyEmptyPurchases(ctx: Context) {
+        val client = billingClient ?: return
+        if (!client.isReady) return
+        val subsQuery = QueryPurchasesParams.newBuilder()
+            .setProductType(BillingClient.ProductType.SUBS)
+            .build()
+        client.queryPurchasesAsync(subsQuery) { sRes, sList ->
+            if (sRes.responseCode != BillingClient.BillingResponseCode.OK) return@queryPurchasesAsync
+            val activeSubs = sList.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }
+            if (activeSubs.isNotEmpty()) {
+                handlePurchases(activeSubs)
+                return@queryPurchasesAsync
+            }
+            val inappQuery = QueryPurchasesParams.newBuilder()
+                .setProductType(BillingClient.ProductType.INAPP)
+                .build()
+            client.queryPurchasesAsync(inappQuery) { iRes, iList ->
+                if (iRes.responseCode != BillingClient.BillingResponseCode.OK) return@queryPurchasesAsync
+                val activeInapp = iList.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }
+                if (activeInapp.isNotEmpty()) {
+                    handlePurchases(activeInapp)
+                } else {
+                    LicenseManager.setPro(ctx, false)
+                }
+            }
         }
     }
 }

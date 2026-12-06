@@ -110,6 +110,23 @@ object LicenseManager {
                     )
                     .apply()
             } catch (_: Throwable) {}
+        } else if (!value && wasPro) {
+            try {
+                com.neurasamu.build.sl_tasker.ui.theme.ThemeState.autoSwitchEvery3Hours = false
+                if (com.neurasamu.build.sl_tasker.ui.theme.ThemeState.activeTheme.isProOnly) {
+                    com.neurasamu.build.sl_tasker.ui.theme.ThemeState.selectTheme(
+                        com.neurasamu.build.sl_tasker.ui.theme.AppThemeId.HUNTER_DARK
+                    )
+                    context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("auto_switch_theme_3h", false)
+                        .putString(
+                            "active_theme_id",
+                            com.neurasamu.build.sl_tasker.ui.theme.AppThemeId.HUNTER_DARK.name
+                        )
+                        .apply()
+                }
+            } catch (_: Throwable) {}
         }
     }
 
