@@ -152,7 +152,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        try { com.neurasamu.build.sl_tasker.util.StepTrackerManager.stopListening() } catch (_: Throwable) {}
+        try {
+            val hasActiveStepQuest = com.neurasamu.build.sl_tasker.data.timer.TimerRuntime.active.value?.isStepMode == true
+            val bgStepsOn = com.neurasamu.build.sl_tasker.worker.StepSyncWorker.isEnabled(this)
+            if (hasActiveStepQuest || bgStepsOn) {
+                com.neurasamu.build.sl_tasker.util.StepTrackerManager.flushAndEnsureListening(this)
+            } else {
+                com.neurasamu.build.sl_tasker.util.StepTrackerManager.stopListening()
+            }
+        } catch (_: Throwable) {}
         super.onPause()
     }
 

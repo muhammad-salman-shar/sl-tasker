@@ -133,7 +133,7 @@ class TimerService : Service() {
 
         val stepGoal = intent.getIntExtra(EXTRA_STEP_GOAL, 0).coerceAtLeast(0)
         if (stepGoal > 0) {
-            try { com.neurasamu.build.sl_tasker.util.StepTrackerManager.startListening(applicationContext) } catch (_: Throwable) {}
+            try { com.neurasamu.build.sl_tasker.util.StepTrackerManager.flushAndEnsureListening(applicationContext) } catch (_: Throwable) {}
         }
         val initialSteps = com.neurasamu.build.sl_tasker.util.StepTrackerManager.todaySteps.value
         val timer = ActiveTimer(
@@ -151,7 +151,10 @@ class TimerService : Service() {
         )
         TimerRuntime.set(timer)
         scope.launch { store?.save(timer) }
-        ensureForeground("Timer: $title")
+        ensureForeground(
+            if (stepGoal > 0) "Steps: $title (0/$stepGoal)" else "Timer: $title",
+            isStep = stepGoal > 0
+        )
         startTicker()
         // Overlay starts hidden — TimerActivity will hide/show as needed
     }
@@ -207,9 +210,14 @@ class TimerService : Service() {
     private fun startTicker() {
         tickJob?.cancel()
         tickJob = scope.launch {
+            var tickCount = 0
             while (true) {
                 delay(500L)
+                tickCount++
                 val t = TimerRuntime.active.value ?: break
+                if (t.isStepMode && !t.isPaused && tickCount % 4 == 0) {
+                    try { com.neurasamu.build.sl_tasker.util.StepTrackerManager.flushAndEnsureListening(applicationContext) } catch (_: Throwable) {}
+                }
                 val doneBySteps = t.isStepMode &&
                     t.sessionSteps(com.neurasamu.build.sl_tasker.util.StepTrackerManager.todaySteps.value) >= t.stepGoal
                 val doneByTime = !t.isStepMode && t.remainingSeconds() <= 0
@@ -287,10 +295,11 @@ class TimerService : Service() {
             }
         }
 
+        val initTimer = TimerRuntime.active.value
         val timeLabel = TextView(this).apply {
-            text = "00:00"
+            text = if (initTimer?.isStepMode == true) "👟 0/${initTimer.stepGoal}" else "00:00"
             setTextColor(Color.WHITE)
-            textSize = 15f
+            textSize = if (initTimer?.isStepMode == true) 13f else 15f
             typeface = Typeface.create("monospace", Typeface.BOLD)
             setPadding(0, 0, dp(8), 0)
         }
@@ -466,13 +475,19 @@ class TimerService : Service() {
 
     private fun updateOverlayUi() {
         val t = TimerRuntime.active.value ?: return
-        val rem = t.remainingSeconds()
-        val mm = rem / 60
-        val ss = rem % 60
-        timeLabel?.text = "%02d:%02d".format(mm, ss)
         pauseBtn?.text = if (t.isPaused) "▶" else "❚❚"
-        // Collapsed view: MM if > 60s, else SS
-        collapsedView?.text = if (rem > 60) "${mm}m" else "${ss}s"
+        if (t.isStepMode) {
+            val walked = t.sessionSteps(com.neurasamu.build.sl_tasker.util.StepTrackerManager.todaySteps.value)
+            timeLabel?.text = "👟 $walked/${t.stepGoal}"
+            collapsedView?.text = "$walked"
+        } else {
+            val rem = t.remainingSeconds()
+            val mm = rem / 60
+            val ss = rem % 60
+            timeLabel?.text = "%02d:%02d".format(mm, ss)
+            // Collapsed view: MM if > 60s, else SS
+            collapsedView?.text = if (rem > 60) "${mm}m" else "${ss}s"
+        }
     }
 
     // ---- Foreground notification ----
@@ -489,7 +504,7 @@ class TimerService : Service() {
         }
     }
 
-    private fun ensureForeground(title: String) {
+    private fun ensureForeground(title: String, isStep: Boolean = false) {
         val pi = PendingIntent.getActivity(
             this, 0,
             Intent(this, TimerActivity::class.java)
@@ -498,7 +513,7 @@ class TimerService : Service() {
         )
         val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Timer running")
+            .setContentTitle(if (isStep) "Step counter running" else "Timer running")
             .setContentText(title)
             .setOngoing(true)
             .setContentIntent(pi)

@@ -825,8 +825,9 @@ fun CreateQuestDialog(
             }
         },
         confirmButton = {
+            val parsedSteps = if (requiresTimer || isAdvanceTab) (stepGoalText.toIntOrNull()?.coerceAtLeast(0) ?: 0) else 0
             val valid = title.isNotBlank() &&
-                (!requiresTimer || (durationText.toIntOrNull() ?: 0) > 0)
+                (!requiresTimer || parsedSteps > 0 || (durationText.toIntOrNull() ?: 0) > 0)
             Button(
                 onClick = {
                     val hh = (hourText.toIntOrNull() ?: 0)
@@ -843,7 +844,7 @@ fun CreateQuestDialog(
                     }
                     val minutes = hour24 * 60 + mm
                     val csv = selectedDays.sorted().joinToString(",")
-                    val dur = if (requiresTimer) durationText.toIntOrNull() ?: 0 else 0
+                    val dur = if (requiresTimer && parsedSteps <= 0) (durationText.toIntOrNull() ?: 0) else 0
                     val pendingTyped = newTypeText.trim()
                     val finalSelectedType = if (pendingTyped.isNotBlank()) {
                         onAddType(pendingTyped)
@@ -851,7 +852,6 @@ fun CreateQuestDialog(
                     } else {
                         selectedType.trim()
                     }
-                    val parsedSteps = if (isAdvanceTab) (stepGoalText.toIntOrNull()?.coerceAtLeast(0) ?: 0) else 0
                     onConfirm(
                         title,
                         difficulty,

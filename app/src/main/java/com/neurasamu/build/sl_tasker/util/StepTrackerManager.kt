@@ -135,10 +135,22 @@ object StepTrackerManager : SensorEventListener {
             } else {
                 SensorManager.SENSOR_DELAY_UI
             }
-            sm.registerListener(this, chosen, rate)
+            sm.registerListener(this, chosen, rate, 0)
+            try { sm.flush(this) } catch (_: Throwable) {}
             activeSensorType = chosen.type
             isListening = true
             _sensorAvailable.value = true
+        } catch (_: Throwable) {}
+    }
+
+    fun flushAndEnsureListening(context: Context) {
+        val ctx = context.applicationContext
+        if (!isListening) {
+            startListening(ctx)
+            return
+        }
+        try {
+            sensorManager?.flush(this)
         } catch (_: Throwable) {}
     }
 
