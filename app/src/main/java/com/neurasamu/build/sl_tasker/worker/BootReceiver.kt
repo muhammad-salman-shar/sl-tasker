@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.PowerManager
 import com.neurasamu.build.sl_tasker.data.db.AppDatabase
 import com.neurasamu.build.sl_tasker.domain.scheduler.AlarmScheduler
+import com.neurasamu.build.sl_tasker.service.AppBlockerService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -34,7 +35,7 @@ class BootReceiver : BroadcastReceiver() {
                     try { scheduler.scheduleAlarm(alarm) } catch (_: Throwable) {}
                 }
 
-                // Reschedule upcoming task reminders (phones reboot → alarms reset)
+                // Reschedule upcoming task reminders (phones reboot -> alarms reset)
                 val now = System.currentTimeMillis()
                 val upcoming = database.occurrenceDao().getUpcomingPendingOccurrences(now)
                 val taskDao = database.taskDao()
@@ -46,6 +47,11 @@ class BootReceiver : BroadcastReceiver() {
                         }
                     } catch (_: Throwable) {}
                 }
+
+                // Re-sync Usage Access App Blocker service state if permitted
+                try {
+                    AppBlockerService.syncServiceState(context.applicationContext)
+                } catch (_: Throwable) {}
             } catch (_: Throwable) {
             } finally {
                 try { if (wakeLock.isHeld) wakeLock.release() } catch (_: Throwable) {}

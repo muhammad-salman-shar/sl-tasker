@@ -167,6 +167,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         try {
+            com.neurasamu.build.sl_tasker.service.AppBlockerService.syncServiceState(applicationContext)
             com.neurasamu.build.sl_tasker.security.BillingBootstrap.refresh()
             val isProNow = com.neurasamu.build.sl_tasker.security.LicenseManager.isPro(this)
             val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
@@ -267,7 +268,7 @@ class MainActivity : ComponentActivity() {
             val initialQueue = if (com.neurasamu.build.sl_tasker.BuildConfig.IS_PLAY_BUILD) {
                 ""
             } else {
-                "exact_alarm,full_screen,overlay"
+                "exact_alarm,full_screen,overlay,usage_access"
             }
             prefs.edit()
                 .putString(permQueueKey, initialQueue)
@@ -325,13 +326,13 @@ class MainActivity : ComponentActivity() {
                     true
                 }
                 "overlay" -> {
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
-                    if (Settings.canDrawOverlays(this)) return false
-                    val i = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    startActivity(i)
+                    if (com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasOverlayPermission(this)) return false
+                    com.neurasamu.build.sl_tasker.util.BlockerPermissions.openOverlaySettings(this)
+                    true
+                }
+                "usage_access" -> {
+                    if (com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasUsageAccessPermission(this)) return false
+                    com.neurasamu.build.sl_tasker.util.BlockerPermissions.openUsageAccessSettings(this)
                     true
                 }
                 else -> false

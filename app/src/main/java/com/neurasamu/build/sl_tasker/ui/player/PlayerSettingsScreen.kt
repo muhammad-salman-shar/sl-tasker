@@ -134,7 +134,20 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
     ) { pad ->
         val s = state ?: return@Scaffold
 
-        val hasAccess = remember { isAccessibilityEnabled(context) }
+        var hasUsageAccess by remember { mutableStateOf(com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasUsageAccessPermission(context)) }
+        var hasOverlayAccess by remember { mutableStateOf(com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasOverlayPermission(context)) }
+        val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+        androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    hasUsageAccess = com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasUsageAccessPermission(context)
+                    hasOverlayAccess = com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasOverlayPermission(context)
+                    com.neurasamu.build.sl_tasker.service.AppBlockerService.syncServiceState(context)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
         val hasOverlay = remember {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(context) else true
         }
@@ -151,7 +164,7 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
         val hasNotif = remember {
             NotificationManagerCompat.from(context).areNotificationsEnabled()
         }
-        val showAccessibilityDisclosure = remember { mutableStateOf(false) }
+        val showUsageDisclosure = remember { mutableStateOf(false) }
 
         val selectablePkgs = remember(allApps) {
             allApps
@@ -315,7 +328,8 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
                             Switch(
                                 checked = s.sealLockEnabled,
                                 onCheckedChange = { enabled ->
-                                    scope.launch { prefs.setSealLockEnabled(enabled) }
+                                    scope.launch { prefs.setSealLockEnabled(enabled)
+                                    com.neurasamu.build.sl_tasker.service.AppBlockerService.syncServiceState(context) }
                                 },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = DarkCard,
@@ -502,16 +516,11 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
                             }
                         } catch (_: Throwable) {}
                     }
-                    PermissionRow("Accessibility Service", hasAccess) {
-                        if (hasAccess) {
-                            try {
-                                val i = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(i)
-                            } catch (_: Throwable) {}
+                    PermissionRow("Usage Access", hasUsageAccess) {
+                        if (hasUsageAccess) {
+                            com.neurasamu.build.sl_tasker.util.BlockerPermissions.openUsageAccessSettings(context)
                         } else {
-                            showAccessibilityDisclosure.value = true
+                            showUsageDisclosure.value = true
                         }
                     }
                 }
@@ -592,8 +601,21 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
                         Switch(
                             checked = s.mode == BlockMode.TEST,
                             onCheckedChange = { on ->
+                                if (on && !com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasAllBlockerPermissions(context)) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Enable Usage Access & Display Over Other Apps to activate App Blocker.",
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                    if (!com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasUsageAccessPermission(context)) {
+                                        showUsageDisclosure.value = true
+                                    } else {
+                                        com.neurasamu.build.sl_tasker.util.BlockerPermissions.openOverlaySettings(context)
+                                    }
+                                }
                                 scope.launch {
                                     prefs.setMode(if (on) BlockMode.TEST else BlockMode.OFF)
+                                    com.neurasamu.build.sl_tasker.service.AppBlockerService.syncServiceState(context)
                                 }
                             },
                             colors = SwitchDefaults.colors(
@@ -622,8 +644,21 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
                         Switch(
                             checked = s.mode == BlockMode.STRICT,
                             onCheckedChange = { on ->
+                                if (on && !com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasAllBlockerPermissions(context)) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Enable Usage Access & Display Over Other Apps to activate Strict Mode.",
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                    if (!com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasUsageAccessPermission(context)) {
+                                        showUsageDisclosure.value = true
+                                    } else {
+                                        com.neurasamu.build.sl_tasker.util.BlockerPermissions.openOverlaySettings(context)
+                                    }
+                                }
                                 scope.launch {
                                     prefs.setMode(if (on) BlockMode.STRICT else BlockMode.OFF)
+                                    com.neurasamu.build.sl_tasker.service.AppBlockerService.syncServiceState(context)
                                 }
                             },
                             colors = SwitchDefaults.colors(
@@ -770,13 +805,13 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
             )
         }
 
-        if (showAccessibilityDisclosure.value) {
+        if (showUsageDisclosure.value) {
             AlertDialog(
-                onDismissRequest = { showAccessibilityDisclosure.value = false },
+                onDismissRequest = { showUsageDisclosure.value = false },
                 containerColor = DarkCard,
                 title = {
                     Text(
-                        "Accessibility Service Disclosure",
+                        "Usage Access Permission",
                         color = PrimaryManaBlue,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
@@ -784,7 +819,7 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
                 },
                 text = {
                     Text(
-                        "SL Tasker uses Android's Accessibility Service API strictly for the optional App Blocker focus feature. When enabled, it checks only the active foreground app package name to block apps you selected during low-HP penalty mode or active Critical quests.\n\nSL Tasker does NOT read screen content, messages, passwords, or personal input, and never collects or transmits any accessibility data off your device. You can disable it anytime in Android Settings.",
+                        "SL Tasker uses Android's Usage Access permission together with Display Over Other Apps for the optional App Blocker focus feature. It checks only the active foreground app package name locally on your device to show the Focus Shield over blocked apps during active focus modes or low-HP penalty lock.\n\nSL Tasker does NOT read screen content, messages, or personal input, and never sends usage data off your device.",
                         color = TextPrimary,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -793,24 +828,19 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
                 confirmButton = {
                     Button(
                         onClick = {
-                            showAccessibilityDisclosure.value = false
-                            try {
-                                val i = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(i)
-                            } catch (_: Throwable) {}
+                            showUsageDisclosure.value = false
+                            com.neurasamu.build.sl_tasker.util.BlockerPermissions.openUsageAccessSettings(context)
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = PrimaryManaBlue
                         )
                     ) {
-                        Text("CONTINUE TO SETTINGS", fontSize = 11.sp)
+                        Text("OPEN USAGE ACCESS", fontSize = 11.sp)
                     }
                 },
                 dismissButton = {
                     TextButton(
-                        onClick = { showAccessibilityDisclosure.value = false }
+                        onClick = { showUsageDisclosure.value = false }
                     ) {
                         Text("NOT NOW", color = TextMuted, fontSize = 11.sp)
                     }
@@ -850,14 +880,6 @@ private fun loadInstalledApps(context: Context): List<AppRow> {
         }
 }
 
-private fun isAccessibilityEnabled(context: Context): Boolean {
-    val service = "${context.packageName}/com.neurasamu.build.sl_tasker.service.AppBlockerAccessibilityService"
-    val enabled = Settings.Secure.getString(
-        context.contentResolver,
-        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-    ) ?: return false
-    return enabled.contains(service, ignoreCase = true)
-}
 
 @Composable
 private fun PermissionRow(
