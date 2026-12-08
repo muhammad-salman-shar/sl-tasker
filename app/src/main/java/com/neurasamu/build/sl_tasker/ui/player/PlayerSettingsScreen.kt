@@ -329,6 +329,7 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
                                 checked = s.sealLockEnabled,
                                 onCheckedChange = { enabled ->
                                     scope.launch { prefs.setSealLockEnabled(enabled)
+                                    com.neurasamu.build.sl_tasker.service.AppBlockerService.syncServiceState(context)
                                     com.neurasamu.build.sl_tasker.service.AppBlockerService.syncServiceState(context) }
                                 },
                                 colors = SwitchDefaults.colors(
@@ -615,6 +616,15 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
                                 }
                                 scope.launch {
                                     prefs.setMode(if (on) BlockMode.TEST else BlockMode.OFF)
+                                    if (on && !com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasAllBlockerPermissions(context)) {
+                                        android.widget.Toast.makeText(context, "Enable Usage Access & Display Over Other Apps to activate App Blocker.", android.widget.Toast.LENGTH_LONG).show()
+                                        if (!com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasUsageAccessPermission(context)) {
+                                            showUsageDisclosure.value = true
+                                        } else {
+                                            com.neurasamu.build.sl_tasker.util.BlockerPermissions.openOverlaySettings(context)
+                                        }
+                                    }
+                                    com.neurasamu.build.sl_tasker.service.AppBlockerService.syncServiceState(context)
                                     com.neurasamu.build.sl_tasker.service.AppBlockerService.syncServiceState(context)
                                 }
                             },
@@ -658,6 +668,15 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
                                 }
                                 scope.launch {
                                     prefs.setMode(if (on) BlockMode.STRICT else BlockMode.OFF)
+                                    if (on && !com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasAllBlockerPermissions(context)) {
+                                        android.widget.Toast.makeText(context, "Enable Usage Access & Display Over Other Apps to activate Strict Mode.", android.widget.Toast.LENGTH_LONG).show()
+                                        if (!com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasUsageAccessPermission(context)) {
+                                            showUsageDisclosure.value = true
+                                        } else {
+                                            com.neurasamu.build.sl_tasker.util.BlockerPermissions.openOverlaySettings(context)
+                                        }
+                                    }
+                                    com.neurasamu.build.sl_tasker.service.AppBlockerService.syncServiceState(context)
                                     com.neurasamu.build.sl_tasker.service.AppBlockerService.syncServiceState(context)
                                 }
                             },
@@ -831,17 +850,13 @@ fun PlayerSettingsScreen(onClose: () -> Unit) {
                             showUsageDisclosure.value = false
                             com.neurasamu.build.sl_tasker.util.BlockerPermissions.openUsageAccessSettings(context)
                         },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = PrimaryManaBlue
-                        )
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryManaBlue)
                     ) {
                         Text("OPEN USAGE ACCESS", fontSize = 11.sp)
                     }
                 },
                 dismissButton = {
-                    TextButton(
-                        onClick = { showUsageDisclosure.value = false }
-                    ) {
+                    TextButton(onClick = { showUsageDisclosure.value = false }) {
                         Text("NOT NOW", color = TextMuted, fontSize = 11.sp)
                     }
                 }

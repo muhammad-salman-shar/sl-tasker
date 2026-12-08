@@ -35,7 +35,6 @@ class BootReceiver : BroadcastReceiver() {
                     try { scheduler.scheduleAlarm(alarm) } catch (_: Throwable) {}
                 }
 
-                // Reschedule upcoming task reminders (phones reboot -> alarms reset)
                 val now = System.currentTimeMillis()
                 val upcoming = database.occurrenceDao().getUpcomingPendingOccurrences(now)
                 val taskDao = database.taskDao()
@@ -48,7 +47,6 @@ class BootReceiver : BroadcastReceiver() {
                     } catch (_: Throwable) {}
                 }
 
-                // Re-sync Usage Access App Blocker service state if permitted
                 try {
                     AppBlockerService.syncServiceState(context.applicationContext)
                 } catch (_: Throwable) {}
