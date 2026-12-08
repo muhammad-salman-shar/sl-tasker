@@ -211,7 +211,7 @@ class TaskViewModel(
                 isAdvanced = isAdvanced,
                 hpDropEnabled = hpDropEnabled,
                 requireQrProof = if (isAdvanced) requireQrProof else false,
-                stepGoal = if (isAdvanced) stepGoal.coerceAtLeast(0) else 0
+                stepGoal = stepGoal.coerceAtLeast(0)
             )
             taskRepository.updateTaskFields(updated)
 
@@ -297,7 +297,7 @@ class TaskViewModel(
                 isAdvanced = isAdvanced,
                 hpDropEnabled = hpDropEnabled,
                 requireQrProof = if (isAdvanced) requireQrProof else false,
-                stepGoal = if (isAdvanced) stepGoal.coerceAtLeast(0) else 0
+                stepGoal = stepGoal.coerceAtLeast(0)
             )
             if (userType.isNotBlank()) {
                 try { taskTypesStore.addType(userType.trim()) } catch (_: Throwable) {}

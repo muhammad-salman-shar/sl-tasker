@@ -367,7 +367,7 @@ fun DashboardScreen(
                             occurrence = item.occurrence,
                             todaySteps = todaySteps,
                             onComplete = {
-                                if (item.task.isAdvanced && item.task.stepGoal > 0 && todaySteps < item.task.stepGoal) {
+                                if (item.task.stepGoal > 0 && todaySteps < item.task.stepGoal) {
                                     val rem = item.task.stepGoal - todaySteps
                                     android.widget.Toast.makeText(
                                         ctx,
