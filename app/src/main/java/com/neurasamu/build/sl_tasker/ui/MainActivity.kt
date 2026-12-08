@@ -103,9 +103,18 @@ class MainActivity : ComponentActivity() {
     private val alarmViewModel: AlarmViewModel by viewModels { AlarmViewModel.Factory(application) }
     private val dailyQuestViewModel: DailyQuestViewModel by viewModels { DailyQuestViewModel.Factory(application) }
 
-    private val requestNotificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { _ -> advanceAfterReturn() }
+    private val pendingSpecialPermDialog = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    @Volatile private var awaitingSettingsReturn = false
+
+    private val requestRuntimePermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (results[Manifest.permission.ACTIVITY_RECOGNITION] == true) {
+            try { com.neurasamu.build.sl_tasker.util.StepTrackerManager.restartListening(this) } catch (_: Throwable) {}
+        }
+        ensurePermQueueInitialized()
+        continueSpecialPermissionsFlow()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -121,8 +130,6 @@ class MainActivity : ComponentActivity() {
                 com.neurasamu.build.sl_tasker.security.LicenseManager.isPro(this)
             )
         } catch (_: Throwable) {}
-        checkAndRequestPermissions()
-
         lifecycleScope.launch {
             val completed = try {
                 PlayerProfileStore(applicationContext).isCompleted()
@@ -145,9 +152,73 @@ class MainActivity : ComponentActivity() {
                             alarmViewModel = alarmViewModel,
                             dailyQuestViewModel = dailyQuestViewModel
                         )
+                        val activePermKey by pendingSpecialPermDialog.collectAsState()
+                        activePermKey?.let { permKey ->
+                            val (permTitle, permBody) = when (permKey) {
+                                "overlay" -> "Allow Display Over Other Apps?" to
+                                    "Needed to show the floating step counter / focus timer bubble and Focus Shield over blocked apps."
+                                "usage_access" -> "Allow Usage Access?" to
+                                    "Needed to detect when you open a blocked distraction app during active Focus Shield rules."
+                                "exact_alarm" -> "Allow Alarms & Reminders?" to
+                                    "Needed so your scheduled wake-up alarms and quest reminders fire on time."
+                                else -> "Allow Permission?" to "Required for core SL Tasker features."
+                            }
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = {
+                                    pendingSpecialPermDialog.value = null
+                                    advanceAfterReturn()
+                                },
+                                containerColor = DarkCard,
+                                title = {
+                                    androidx.compose.material3.Text(
+                                        text = permTitle,
+                                        color = PrimaryManaBlue,
+                                        fontSize = 16.sp,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                    )
+                                },
+                                text = {
+                                    androidx.compose.material3.Text(
+                                        text = permBody,
+                                        color = com.neurasamu.build.sl_tasker.ui.theme.TextPrimary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp
+                                    )
+                                },
+                                confirmButton = {
+                                    androidx.compose.material3.Button(
+                                        onClick = {
+                                            pendingSpecialPermDialog.value = null
+                                            awaitingSettingsReturn = true
+                                            val launched = tryLaunchSpecialPermission(permKey)
+                                            if (!launched) {
+                                                awaitingSettingsReturn = false
+                                                advanceAfterReturn()
+                                            }
+                                        },
+                                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                            containerColor = PrimaryManaBlue
+                                        )
+                                    ) {
+                                        androidx.compose.material3.Text("Allow", fontSize = 13.sp)
+                                    }
+                                },
+                                dismissButton = {
+                                    androidx.compose.material3.TextButton(
+                                        onClick = {
+                                            pendingSpecialPermDialog.value = null
+                                            advanceAfterReturn()
+                                        }
+                                    ) {
+                                        androidx.compose.material3.Text("Don't allow", color = TextMuted, fontSize = 13.sp)
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
+            checkAndRequestPermissions()
         }
     }
 
@@ -175,15 +246,15 @@ class MainActivity : ComponentActivity() {
             if (isProNow && com.neurasamu.build.sl_tasker.worker.StepSyncWorker.isEnabled(this)) {
                 com.neurasamu.build.sl_tasker.util.StepTrackerManager.syncOnceInBackground(this)
             }
-            if (isProNow) {
-                com.neurasamu.build.sl_tasker.util.StepTrackerManager.startListening(this)
+            if (isProNow || com.neurasamu.build.sl_tasker.data.timer.TimerRuntime.active.value?.isStepMode == true) {
+                com.neurasamu.build.sl_tasker.util.StepTrackerManager.flushAndEnsureListening(this)
             }
         } catch (_: Throwable) {}
 
         // Continue permissions flow if we returned from a settings screen
         try {
-            val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
-            if (prefs.getString(permQueueKey, null) != null && !permFlowRunning) {
+            if (awaitingSettingsReturn) {
+                awaitingSettingsReturn = false
                 advanceAfterReturn()
             }
         } catch (_: Throwable) {}
@@ -234,29 +305,28 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {}
     }
 
-    private val permQueueKey = "pending_perms_queue"
+    private val permQueueKey = "pending_perms_queue_v2"
 
     @Volatile private var permFlowRunning = false
 
     private fun checkAndRequestPermissions() {
-        // Fire runtime notification permission first (popup), then continue chain
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this, Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                return
-            }
+        val missingRuntime = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            missingRuntime.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val stepPerm = ContextCompat.checkSelfPermission(
-                this, Manifest.permission.ACTIVITY_RECOGNITION
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!stepPerm) {
-                requestNotificationPermissionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
-                return
-            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED
+        ) {
+            missingRuntime.add(Manifest.permission.ACTIVITY_RECOGNITION)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            missingRuntime.add(Manifest.permission.CAMERA)
+        }
+        if (missingRuntime.isNotEmpty()) {
+            requestRuntimePermissionsLauncher.launch(missingRuntime.toTypedArray())
+            return
         }
         ensurePermQueueInitialized()
         continueSpecialPermissionsFlow()
@@ -265,14 +335,25 @@ class MainActivity : ComponentActivity() {
     private fun ensurePermQueueInitialized() {
         val prefs = getSharedPreferences("app_prefs", MODE_PRIVATE)
         if (prefs.getString(permQueueKey, null) == null) {
-            val initialQueue = if (com.neurasamu.build.sl_tasker.BuildConfig.IS_PLAY_BUILD) {
-                ""
-            } else {
-                "exact_alarm,full_screen,overlay,usage_access"
-            }
             prefs.edit()
-                .putString(permQueueKey, initialQueue)
+                .putString(permQueueKey, "overlay,usage_access,exact_alarm")
                 .apply()
+        }
+    }
+
+    private fun isSpecialPermissionGranted(key: String): Boolean {
+        return try {
+            when (key) {
+                "overlay" -> com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasOverlayPermission(this)
+                "usage_access" -> com.neurasamu.build.sl_tasker.util.BlockerPermissions.hasUsageAccessPermission(this)
+                "exact_alarm" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) true
+                    else getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+                }
+                else -> true
+            }
+        } catch (_: Throwable) {
+            true
         }
     }
 
@@ -287,12 +368,13 @@ class MainActivity : ComponentActivity() {
         val remaining = list.drop(1)
         prefs.edit().putString(permQueueKey, remaining.joinToString(",")).apply()
 
-        permFlowRunning = true
-        val launched = tryLaunchSpecialPermission(next)
-        if (!launched) {
-            permFlowRunning = false
+        if (isSpecialPermissionGranted(next)) {
             continueSpecialPermissionsFlow()
+            return
         }
+
+        permFlowRunning = true
+        pendingSpecialPermDialog.value = next
     }
 
     private fun tryLaunchSpecialPermission(key: String): Boolean {

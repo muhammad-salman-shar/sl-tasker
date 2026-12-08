@@ -82,6 +82,7 @@ class TimerService : Service() {
     private var overlayVisible = false
     private var overlayAllowed = false
     private var overlayCollapsed = false
+    private var stepWakeLock: android.os.PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -127,13 +128,16 @@ class TimerService : Service() {
 
         // Avoid duplicate start if already running same occurrence
         val existing = TimerRuntime.active.value
-        if (existing != null && existing.occurrenceId == occId && existing.remainingSeconds() > 0) {
+        if (existing != null && existing.occurrenceId == occId && (existing.isStepMode || existing.remainingSeconds() > 0)) {
             return
         }
 
         val stepGoal = intent.getIntExtra(EXTRA_STEP_GOAL, 0).coerceAtLeast(0)
         if (stepGoal > 0) {
-            try { com.neurasamu.build.sl_tasker.util.StepTrackerManager.flushAndEnsureListening(applicationContext) } catch (_: Throwable) {}
+            acquireStepWakeLock()
+            try { com.neurasamu.build.sl_tasker.util.StepTrackerManager.restartListening(applicationContext) } catch (_: Throwable) {}
+        } else {
+            releaseStepWakeLock()
         }
         val initialSteps = com.neurasamu.build.sl_tasker.util.StepTrackerManager.todaySteps.value
         val timer = ActiveTimer(
@@ -202,6 +206,7 @@ class TimerService : Service() {
         tickJob?.cancel()
         TimerRuntime.set(null)
         try { store?.clear() } catch (_: Throwable) {}
+        releaseStepWakeLock()
         removeOverlay()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -217,6 +222,8 @@ class TimerService : Service() {
                 val t = TimerRuntime.active.value ?: break
                 if (t.isStepMode && !t.isPaused && tickCount % 4 == 0) {
                     try { com.neurasamu.build.sl_tasker.util.StepTrackerManager.flushAndEnsureListening(applicationContext) } catch (_: Throwable) {}
+                    val curWalked = t.sessionSteps(com.neurasamu.build.sl_tasker.util.StepTrackerManager.todaySteps.value)
+                    ensureForeground("Steps: ${t.taskTitle} ($curWalked/${t.stepGoal})", isStep = true)
                 }
                 val doneBySteps = t.isStepMode &&
                     t.sessionSteps(com.neurasamu.build.sl_tasker.util.StepTrackerManager.todaySteps.value) >= t.stepGoal
@@ -522,7 +529,27 @@ class TimerService : Service() {
         startForeground(NOTIF_ID, notif)
     }
 
+    private fun acquireStepWakeLock() {
+        try {
+            if (stepWakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager ?: return
+            stepWakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "SLTasker:StepQuest")
+                .apply {
+                    setReferenceCounted(false)
+                    acquire(2L * 60L * 60L * 1000L)
+                }
+        } catch (_: Throwable) {}
+    }
+
+    private fun releaseStepWakeLock() {
+        try {
+            if (stepWakeLock?.isHeld == true) stepWakeLock?.release()
+        } catch (_: Throwable) {}
+        stepWakeLock = null
+    }
+
     override fun onDestroy() {
+        releaseStepWakeLock()
         scope.cancel()
         removeOverlay()
         super.onDestroy()

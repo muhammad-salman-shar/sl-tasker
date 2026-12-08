@@ -23,7 +23,7 @@ class TimerActivity : ComponentActivity() {
         lifecycleScope.launch {
             if (TimerRuntime.active.value == null) {
                 val stored = TimerStore(applicationContext).load()
-                if (stored != null && stored.remainingSeconds() > 0) {
+                if (stored != null && (stored.isStepMode || stored.remainingSeconds() > 0)) {
                     TimerRuntime.set(stored)
                     try {
                         ContextCompat.startForegroundService(

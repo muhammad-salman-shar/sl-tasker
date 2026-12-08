@@ -24,11 +24,11 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Multi-sensor Step Counter Manager:
- * 1) Primary: Hardware TYPE_STEP_COUNTER (and TYPE_STEP_DETECTOR).
- * 2) Automatic Fallback: Hardware TYPE_ACCELEROMETER peak-stride detector so step tracking
- *    works reliably even on budget/custom ROM devices without a dedicated step co-processor.
- * - Every 500 real steps = +25 HP + 10m (600s) scroll quota.
+ * Adaptive Dual-Sensor Step Counter Manager:
+ * 1) Primary: Hardware TYPE_STEP_DETECTOR (instant step events) or TYPE_STEP_COUNTER.
+ * 2) Automatic Standby Fallback: Adaptive gravity-calibrated TYPE_ACCELEROMETER stride detector.
+ *    If hardware step sensor is missing, unpermitted, or silent for >3.5s while walking,
+ *    the stride detector seamlessly counts live steps with zero double-counting.
  */
 object StepTrackerManager : SensorEventListener {
 
@@ -49,12 +49,17 @@ object StepTrackerManager : SensorEventListener {
     @Volatile private var appContext: Context? = null
     @Volatile private var sensorManager: SensorManager? = null
     @Volatile private var isListening = false
-    @Volatile private var activeSensorType: Int = -1
+    @Volatile private var hardwareRegistered = false
+    @Volatile private var hardwareSensorType: Int = -1
+    @Volatile private var accelRegistered = false
+    @Volatile private var lastHardwareStepMs = 0L
 
-    // Accelerometer fallback stride state
-    @Volatile private var lastAccelStepMs = 0L
-    @Volatile private var filteredMag = 9.81f
-    @Volatile private var wasAboveThreshold = false
+    // Adaptive gravity-tracking accelerometer stride state
+    @Volatile private var gravityMag = 9.81f
+    @Volatile private var smoothLinear = 0f
+    @Volatile private var peakArmed = false
+    @Volatile private var lastAccelPeakMs = 0L
+    @Volatile private var consecutiveStrides = 0
 
     private val _todaySteps = MutableStateFlow(0)
     val todaySteps: StateFlow<Int> = _todaySteps
@@ -74,24 +79,40 @@ object StepTrackerManager : SensorEventListener {
         _weeklySteps.value = p.getInt(KEY_WEEKLY_STEPS, 0)
         val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         sensorManager = sm
-        val hasAny = sm?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null ||
-            sm?.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) != null ||
+        val hasAny = sm?.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) != null ||
+            sm?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null ||
             sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null
         _sensorAvailable.value = hasAny
     }
 
+    private fun hasActivityRecognitionPermission(ctx: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.ACTIVITY_RECOGNITION
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun registerSafe(sm: SensorManager, sensor: Sensor, rate: Int): Boolean {
+        return try {
+            sm.registerListener(this, sensor, rate, 0) || sm.registerListener(this, sensor, rate)
+        } catch (_: Throwable) {
+            try {
+                sm.registerListener(this, sensor, rate)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
 
     fun syncOnceInBackground(context: Context) {
         val ctx = context.applicationContext
         if (appContext == null) init(ctx)
         if (isListening) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val granted = ContextCompat.checkSelfPermission(
-                ctx,
-                Manifest.permission.ACTIVITY_RECOGNITION
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
-        }
+        if (!hasActivityRecognitionPermission(ctx)) return
         val sm = sensorManager ?: (ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager) ?: return
         val counter = sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) ?: return
         val oneShot = object : SensorEventListener {
@@ -106,46 +127,61 @@ object StepTrackerManager : SensorEventListener {
         } catch (_: Throwable) {}
     }
 
+    fun restartListening(context: Context) {
+        stopListening()
+        startListening(context)
+    }
+
     fun startListening(context: Context) {
         val ctx = context.applicationContext
         if (appContext == null) init(ctx)
-        if (isListening) return
+
+        val hasActivityPerm = hasActivityRecognitionPermission(ctx)
+        if (isListening) {
+            // If permission was just granted while running accel-only, re-bind to include hardware step sensor
+            if (hasActivityPerm && !hardwareRegistered) {
+                stopListening()
+            } else {
+                try { sensorManager?.flush(this) } catch (_: Throwable) {}
+                return
+            }
+        }
 
         val sm = sensorManager ?: (ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager) ?: return
-        val hasActivityPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ContextCompat.checkSelfPermission(
-                ctx,
-                Manifest.permission.ACTIVITY_RECOGNITION
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
+        sensorManager = sm
 
-        val counter = if (hasActivityPerm) sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) else null
-        val detector = if (hasActivityPerm) sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) else null
-        val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        hardwareRegistered = false
+        hardwareSensorType = -1
+        accelRegistered = false
 
-        val chosen = counter ?: detector ?: accel ?: run {
-            _sensorAvailable.value = false
-            return
-        }
-        try {
-            val rate = if (chosen.type == Sensor.TYPE_ACCELEROMETER) {
-                SensorManager.SENSOR_DELAY_GAME
-            } else {
-                SensorManager.SENSOR_DELAY_UI
+        if (hasActivityPerm) {
+            val detector = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+            val counter = sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+            if (detector != null && registerSafe(sm, detector, SensorManager.SENSOR_DELAY_FASTEST)) {
+                hardwareRegistered = true
+                hardwareSensorType = Sensor.TYPE_STEP_DETECTOR
+            } else if (counter != null && registerSafe(sm, counter, SensorManager.SENSOR_DELAY_UI)) {
+                hardwareRegistered = true
+                hardwareSensorType = Sensor.TYPE_STEP_COUNTER
             }
-            sm.registerListener(this, chosen, rate, 0)
+        }
+
+        val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (accel != null && registerSafe(sm, accel, SensorManager.SENSOR_DELAY_GAME)) {
+            accelRegistered = true
+        }
+
+        isListening = hardwareRegistered || accelRegistered
+        _sensorAvailable.value = isListening
+        if (isListening) {
             try { sm.flush(this) } catch (_: Throwable) {}
-            activeSensorType = chosen.type
-            isListening = true
-            _sensorAvailable.value = true
-        } catch (_: Throwable) {}
+        }
     }
 
     fun flushAndEnsureListening(context: Context) {
         val ctx = context.applicationContext
-        if (!isListening) {
+        val hasActivityPerm = hasActivityRecognitionPermission(ctx)
+        if (!isListening || (hasActivityPerm && !hardwareRegistered)) {
             startListening(ctx)
             return
         }
@@ -160,7 +196,11 @@ object StepTrackerManager : SensorEventListener {
             sensorManager?.unregisterListener(this)
         } catch (_: Throwable) {}
         isListening = false
-        activeSensorType = -1
+        hardwareRegistered = false
+        hardwareSensorType = -1
+        accelRegistered = false
+        consecutiveStrides = 0
+        peakArmed = false
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -170,6 +210,12 @@ object StepTrackerManager : SensorEventListener {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
         when (ev.sensor.type) {
+            Sensor.TYPE_STEP_DETECTOR -> {
+                lastHardwareStepMs = System.currentTimeMillis()
+                consecutiveStrides = 0
+                val inc = ev.values.size.coerceAtLeast(1)
+                applyDeltaSteps(ctx, p, inc, explicitToday = null)
+            }
             Sensor.TYPE_STEP_COUNTER -> {
                 val rawTotal = ev.values.firstOrNull()?.toInt() ?: return
                 val savedBaseline = p.getInt(KEY_BASELINE_RAW, -1)
@@ -182,27 +228,47 @@ object StepTrackerManager : SensorEventListener {
                 val prevToday = p.getInt(KEY_TODAY_STEPS, 0)
                 val delta = (newToday - prevToday).coerceAtLeast(0)
                 if (delta > 0) {
+                    lastHardwareStepMs = System.currentTimeMillis()
+                    consecutiveStrides = 0
                     applyDeltaSteps(ctx, p, delta, explicitToday = newToday)
                 }
             }
-            Sensor.TYPE_STEP_DETECTOR -> {
-                val inc = ev.values.size.coerceAtLeast(1)
-                applyDeltaSteps(ctx, p, inc, explicitToday = null)
-            }
             Sensor.TYPE_ACCELEROMETER -> {
+                val now = System.currentTimeMillis()
+                // Stay completely quiet when hardware step sensor is actively firing
+                if (hardwareRegistered && (now - lastHardwareStepMs) < 3500L) {
+                    return
+                }
                 val x = ev.values.getOrNull(0) ?: return
                 val y = ev.values.getOrNull(1) ?: return
                 val z = ev.values.getOrNull(2) ?: return
                 val mag = sqrt(x * x + y * y + z * z)
-                filteredMag = 0.82f * filteredMag + 0.18f * mag
-                val deltaFromGravity = filteredMag - 9.81f
-                val now = System.currentTimeMillis()
-                if (deltaFromGravity > 1.65f && !wasAboveThreshold && (now - lastAccelStepMs) >= 340L) {
-                    wasAboveThreshold = true
-                    lastAccelStepMs = now
-                    applyDeltaSteps(ctx, p, 1, explicitToday = null)
-                } else if (deltaFromGravity < 0.75f) {
-                    wasAboveThreshold = false
+                gravityMag = 0.96f * gravityMag + 0.04f * mag
+                val linear = mag - gravityMag
+                smoothLinear = 0.55f * smoothLinear + 0.45f * linear
+
+                if (smoothLinear > 1.15f && !peakArmed && (now - lastAccelPeakMs) >= 280L) {
+                    peakArmed = true
+                    if ((now - lastAccelPeakMs) <= 1800L) {
+                        consecutiveStrides++
+                    } else {
+                        consecutiveStrides = 1
+                    }
+                    lastAccelPeakMs = now
+
+                    // Require 2 rhythmic strides to ignore random phone pickups, then count every step
+                    if (consecutiveStrides >= 2) {
+                        val inc = if (consecutiveStrides == 2) 2 else 1
+                        if (hardwareSensorType == Sensor.TYPE_STEP_COUNTER) {
+                            val savedBaseline = p.getInt(KEY_BASELINE_RAW, -1)
+                            if (savedBaseline >= 0) {
+                                p.edit().putInt(KEY_BASELINE_RAW, savedBaseline + inc).apply()
+                            }
+                        }
+                        applyDeltaSteps(ctx, p, inc, explicitToday = null)
+                    }
+                } else if (smoothLinear < 0.35f) {
+                    peakArmed = false
                 }
             }
         }
